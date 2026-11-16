@@ -335,6 +335,17 @@ def gather_rows(latest, names, check_jobs=False, no_remote_check=False):
             progress = progress_from_log(tail_text) or "-"
             errors = str(rule_errors_from_log(tail_text))
 
+        # process died with no exit code (e.g. head-node maintenance kill): its
+        # submitted jobs may still be in the queue, so say whether it is safe to restart
+        display = None
+        if state == "gone" and log_path.exists():
+            job_ids = job_ids_from_log(log_path.read_text())
+            still_present = check_jobs_cleared(job_ids)
+            if still_present:
+                status, display = f"queued ({len(still_present)}/{len(job_ids)} jobs active)", "queued"
+            else:
+                status, display = "ready (restart)", "ready"
+
         if check_jobs and state == "running":
             job_ids = job_ids_from_log(log_path.read_text())
             still_present = check_jobs_cleared(job_ids)
@@ -342,7 +353,7 @@ def gather_rows(latest, names, check_jobs=False, no_remote_check=False):
 
         rows.append({
             "name": name, "record": record, "state": state, "exit_code": exit_code,
-            "status": status, "progress": progress, "errors": errors,
+            "display": display, "status": status, "progress": progress, "errors": errors,
             "host": record["host"], "launched_at": format_launched_at(record["launched_at"]),
             "log_path": record["log_path"], "project": project_from_cwd(record["cwd"]),
         })
@@ -561,7 +572,9 @@ WATCH_HELP_TEXT = textwrap.dedent(
     Row colours:
       green:  completed (exit 0)
       red:    failed (non-zero exit)
-      yellow: gone/unreachable (process missing with no exit code, or host unreachable)
+      cyan:   ready (process killed, e.g. by maintenance; no cluster jobs left; press R)
+      yellow: queued (process killed but cluster jobs still queued/running; wait),
+              or gone/unreachable (process missing with no exit code, or host unreachable)
     """
 ) % {"interval": DEFAULT_WATCH_INTERVAL}
 WATCH_HELP_LINES = WATCH_HELP_TEXT.splitlines()
@@ -569,6 +582,8 @@ WATCH_HELP_LINES = WATCH_HELP_TEXT.splitlines()
 
 def _row_attr(row):
     state = row.get("state")
+    if row.get("display") == "ready":
+        return curses.color_pair(4)
     if state == "completed":
         return curses.color_pair(1)
     if state == "failed":
@@ -632,6 +647,7 @@ def cmd_watch(args):
         curses.init_pair(1, curses.COLOR_GREEN, -1)
         curses.init_pair(2, curses.COLOR_RED, -1)
         curses.init_pair(3, curses.COLOR_YELLOW, -1)
+        curses.init_pair(4, curses.COLOR_CYAN, -1)
         stdscr.nodelay(True)
         stdscr.keypad(True)
 
